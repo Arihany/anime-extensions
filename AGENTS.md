@@ -149,6 +149,12 @@ it, staged or not:
 
 Untracked files can stay where they are, unless the pick adds a file at the same path.
 
+## Fork rule: every update raises the version
+
+This is the user's fork, and its extension is `src/ko/aniweek`. **Every update must raise its version**: add 1 to
+`versionCode` in `src/ko/aniweek/build.gradle.kts` for each changed build handed to the user, and never reuse a number
+they already have. For this extension, this overrides the once-per-PR rule below.
+
 ## Versioning – bump once per PR, theme bump propagates
 
 Source of truth: `CONTRIBUTING.md:326-365` (individual) + `CONTRIBUTING.md:1466-1591` (themes) + `gradle/build-logic/src/main/kotlin/ExtensionPlugin.kt:128-136`:
