@@ -20,11 +20,15 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.Jsoup
 import java.text.SimpleDateFormat
@@ -43,12 +47,22 @@ abstract class Aniweek :
 
     private val fireplayerExtractor by lazy { FireplayerExtractor(client, headers) }
 
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = socketFactory(ClientHelloSplittingSocketFactory(baseUrl.toHttpUrl().host))
+
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = client.get("$baseUrl/").toAnimesPage()
+    // The site has no popular page, only a top 10 of the anime's own section (airing, finished, movies) on every
+    // details page. The home page lists each section, so one anime of each leads to all of them.
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val samples = client.get("$baseUrl/").toPage().props.sections.mapNotNull { it.items.firstOrNull() }
+        val popular = coroutineScope {
+            samples.map { async { client.get(baseUrl + pathUrl("c", it.slug)).toPage().props.popular.orEmpty() } }.awaitAll()
+        }
+        return AnimesPage(popular.flatten().distinctBy { it.slug }.map { it.toSAnime() }, false)
+    }
 
     // =============================== Latest ===============================
 
@@ -72,14 +86,29 @@ abstract class Aniweek :
         val weekday = filterList.firstInstanceOrNull<AiringFilter>()?.selected.orEmpty()
         val year = filterList.firstInstanceOrNull<YearFilter>()?.selected.orEmpty()
         val section = filterList.firstInstanceOrNull<SectionFilter>()?.selected.orEmpty()
+        val genre = filterList.firstInstanceOrNull<GenreFilter>()?.selected.orEmpty()
 
         return when {
             weekday.isNotBlank() -> listingUrl("방영중", page, weekday = weekday)
+            genre.isNotBlank() -> genreUrl(page, genre, section, year)
             year.isNotBlank() -> listingUrl(if (section == "극장판") "극장판" else "종영", page, year = year)
             section.isNotBlank() -> listingUrl(section, page)
             else -> listingUrl("방영중", page)
         }
     }
+
+    // The airing listing ignores genres, the search page takes them for every section
+    private fun genreUrl(page: Int, genre: String, section: String, year: String): HttpUrl = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegment("bbs")
+        .addPathSegment("search.php")
+        .addQueryParameter("stx", "")
+        .addQueryParameter("genres[]", genre)
+        .apply {
+            if (section.isNotBlank()) addQueryParameter("types[]", section)
+            if (year.isNotBlank()) addQueryParameter("years[]", year)
+        }
+        .addQueryParameter("page", "$page")
+        .build()
 
     private fun listingUrl(path: String, page: Int = 1, year: String? = null, weekday: String? = null): HttpUrl = baseUrl.toHttpUrl().newBuilder()
         .addPathSegment(path)
@@ -94,9 +123,11 @@ abstract class Aniweek :
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("텍스트 검색은 필터를 무시합니다"),
-        AiringFilter(),
-        YearFilter(),
+        GenreFilter(),
         SectionFilter(),
+        YearFilter(),
+        AnimeFilter.Header("요일을 고르면 다른 필터는 무시합니다"),
+        AiringFilter(),
     )
 
     private class AiringFilter :
@@ -111,7 +142,6 @@ abstract class Aniweek :
                 Pair("목요일", "목요일"),
                 Pair("금요일", "금요일"),
                 Pair("토요일", "토요일"),
-                Pair("기타", "기타"),
             ),
         )
 
@@ -224,8 +254,7 @@ abstract class Aniweek :
 
     private fun PageDto.toAnimesPage(): AnimesPage {
         props.comics?.let { return AnimesPage(it.data.map { item -> item.toSAnime() }, it.currentPage < it.lastPage) }
-        if (props.items.isNotEmpty()) return AnimesPage(props.items.map { it.toSAnime() }, false)
-        return AnimesPage(props.sections.flatMap { it.items }.distinctBy { it.slug }.map { it.toSAnime() }, false)
+        return AnimesPage(props.items.map { it.toSAnime() }, false)
     }
 
     private fun Response.toPage(): PageDto {
@@ -281,6 +310,7 @@ abstract class Aniweek :
         val comic: ComicDto? = null,
         val episodes: PaginatedDto<EpisodeDto>? = null,
         val playing: PlayingDto? = null,
+        val popular: List<ItemDto>? = null,
     )
 
     @Serializable
