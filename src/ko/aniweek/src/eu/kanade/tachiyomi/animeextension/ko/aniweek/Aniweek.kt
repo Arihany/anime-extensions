@@ -10,11 +10,13 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.bodyString
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -35,6 +37,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 abstract class Aniweek :
@@ -246,7 +249,39 @@ abstract class Aniweek :
         return listOf(Hoster(hosterUrl = videoUrl, hosterName = "FirePlayer"))
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = fireplayerExtractor.videosFromUrl(hoster.hosterUrl, "$baseUrl/").sortVideos()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val videos = fireplayerExtractor.videosFromUrl(hoster.hosterUrl, "$baseUrl/")
+        val subtitleFiles = videos.flatMap { video -> video.subtitleTracks.map { it.url to (video.headers ?: headers) } }
+            .toMap()
+            .mapValues { (url, videoHeaders) -> subtitleFileUrl(url, videoHeaders) }
+        return videos
+            .map { video ->
+                video.copy(subtitleTracks = video.subtitleTracks.map { Track(subtitleFiles.getValue(it.url), it.lang) })
+            }
+            .sortVideos()
+    }
+
+    // The subtitles are one WebVTT file inside an HLS playlist. mpv reads such a playlist anew on every seek, which
+    // shows each line once more, and never again after the subtitles were turned off. The file itself works.
+    private suspend fun subtitleFileUrl(url: String, headers: Headers): String {
+        val playlistUrl = url.toHttpUrl()
+        if (!playlistUrl.encodedPath.endsWith(".m3u8")) return url
+        return try {
+            client.get(playlistUrl, headers).bodyString()
+                .lineSequence()
+                .map(String::trim)
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .singleOrNull()
+                ?.let(playlistUrl::resolve)
+                ?.toString()
+                ?: url
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The video plays without its subtitles too
+            url
+        }
+    }
 
     // ============================= Utilities ==============================
 
