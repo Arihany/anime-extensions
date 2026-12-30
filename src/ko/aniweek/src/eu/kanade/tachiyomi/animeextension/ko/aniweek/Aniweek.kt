@@ -205,8 +205,11 @@ abstract class Aniweek :
                 ?: error("Failed to load episode page $page")
             data += next.data
         }
-        val total = data.size
-        return data.mapIndexed { index, episode -> episode.toSEpisode(index, total) }
+        val hasNumbers = data.any { EPISODE_HWA_REGEX.containsMatchIn(it.title) }
+        return data.mapIndexed { index, episode ->
+            // Among numbered episodes, the position of an OVA would be the number of another episode
+            episode.toSEpisode(fallbackNumber = if (hasNumbers) NO_NUMBER else (data.size - index).toFloat())
+        }
     }
 
     private fun ComicDto.toSAnime(url: String): SAnime = SAnime.create().apply {
@@ -230,13 +233,13 @@ abstract class Aniweek :
 
     // ============================== Episodes ==============================
 
-    private fun EpisodeDto.toSEpisode(index: Int, total: Int): SEpisode = SEpisode.create().apply {
+    private fun EpisodeDto.toSEpisode(fallbackNumber: Float): SEpisode = SEpisode.create().apply {
         name = title
         url = pathUrl("e", slug)
         date_upload = dateFormat.tryParse(publishedAt?.take(19))
         episode_number = EPISODE_HWA_REGEX.find(title)?.groupValues?.get(1)?.toFloatOrNull()
             ?: title.trim().toFloatOrNull()
-            ?: (total - index).toFloat()
+            ?: fallbackNumber
     }
 
     // ============================ Video Links =============================
@@ -397,6 +400,8 @@ abstract class Aniweek :
     )
 
     companion object {
+        // Keeps the app from guessing a number from the name, unlike -1
+        private const val NO_NUMBER = -2f
         private val EPISODE_HWA_REGEX = Regex("""(\d+(?:\.\d+)?)\s*화""")
         private val BR_TAG_REGEX = Regex("""<br\s*/?>\r?\n?""", RegexOption.IGNORE_CASE)
         private val EXCESS_NEWLINES_REGEX = Regex("""\n{3,}""")
