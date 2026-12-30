@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Aniweek"
-    versionCode = 27
+    versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

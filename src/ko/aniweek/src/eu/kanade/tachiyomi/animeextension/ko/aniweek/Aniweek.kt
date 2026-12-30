@@ -48,6 +48,9 @@ abstract class Aniweek :
 
     private val preferences by getPreferencesLazy()
 
+    @Volatile
+    private var siteVersion: String? = null
+
     private val fireplayerExtractor by lazy { FireplayerExtractor(client, headers) }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = socketFactory(ClientHelloSplittingSocketFactory(baseUrl.toHttpUrl().host))
@@ -60,30 +63,37 @@ abstract class Aniweek :
     // The site has no popular page, only a top 10 of the anime's own section (airing, finished, movies) on every
     // details page. The home page lists each section, so one anime of each leads to all of them.
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val samples = client.get("$baseUrl/").toPage().props.sections.mapNotNull { it.items.firstOrNull() }
+        val samples = getProps(baseUrl.toHttpUrl(), HOME_COMPONENT, "sections").sections.mapNotNull { it.items.firstOrNull() }
         val popular = coroutineScope {
-            samples.map { async { client.get(baseUrl + pathUrl("c", it.slug)).toPage().props.popular.orEmpty() } }.awaitAll()
+            samples.map {
+                async { getProps((baseUrl + pathUrl("c", it.slug)).toHttpUrl(), DETAILS_COMPONENT, "popular").popular.orEmpty() }
+            }.awaitAll()
         }
         return AnimesPage(popular.flatten().distinctBy { it.slug }.map { it.toSAnime() }, false)
     }
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = client.get(listingUrl("방영중", page)).toAnimesPage()
+    // An empty search lists every section by its last update. The airing listing is a single page of its own anime.
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val url = searchPageUrl(page).addQueryParameter("sort", "update-desc").build()
+        return getProps(url, HOME_COMPONENT, "comics").toAnimesPage()
+    }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = client.get(searchUrl(page, query, filters)).toAnimesPage()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = searchUrl(page, query, filters)
+        val props = if (url.pathSegments.first() == "방영중") {
+            getProps(url, AIRING_COMPONENT, "items")
+        } else {
+            getProps(url, HOME_COMPONENT, "comics")
+        }
+        return props.toAnimesPage()
+    }
 
     private fun searchUrl(page: Int, query: String, filters: AnimeFilterList): HttpUrl {
-        if (query.isNotBlank()) {
-            return baseUrl.toHttpUrl().newBuilder()
-                .addPathSegment("bbs")
-                .addPathSegment("search.php")
-                .addQueryParameter("stx", query)
-                .addQueryParameter("page", "$page")
-                .build()
-        }
+        if (query.isNotBlank()) return searchPageUrl(page, query).build()
 
         val filterList = if (filters.isEmpty()) getFilterList() else filters
         val weekday = filterList.firstInstanceOrNull<AiringFilter>()?.selected.orEmpty()
@@ -101,17 +111,19 @@ abstract class Aniweek :
     }
 
     // The airing listing ignores genres, the search page takes them for every section
-    private fun genreUrl(page: Int, genre: String, section: String, year: String): HttpUrl = baseUrl.toHttpUrl().newBuilder()
-        .addPathSegment("bbs")
-        .addPathSegment("search.php")
-        .addQueryParameter("stx", "")
+    private fun genreUrl(page: Int, genre: String, section: String, year: String): HttpUrl = searchPageUrl(page)
         .addQueryParameter("genres[]", genre)
         .apply {
             if (section.isNotBlank()) addQueryParameter("types[]", section)
             if (year.isNotBlank()) addQueryParameter("years[]", year)
         }
-        .addQueryParameter("page", "$page")
         .build()
+
+    private fun searchPageUrl(page: Int, query: String = ""): HttpUrl.Builder = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegment("bbs")
+        .addPathSegment("search.php")
+        .addQueryParameter("stx", query)
+        .addQueryParameter("page", "$page")
 
     private fun listingUrl(path: String, page: Int = 1, year: String? = null, weekday: String? = null): HttpUrl = baseUrl.toHttpUrl().newBuilder()
         .addPathSegment(path)
@@ -288,11 +300,30 @@ abstract class Aniweek :
 
     // ============================= Utilities ==============================
 
-    private fun Response.toAnimesPage(): AnimesPage = toPage().toAnimesPage()
+    // The site is an Inertia app: it sends its own scripts only the data they ask for, as JSON, if they name the version
+    // of the site they were made for. That is a tenth of the page. The first page read tells the version, and an outdated
+    // one is refused, so the whole page is read then.
+    private suspend fun getProps(url: HttpUrl, component: String, prop: String): PropsDto {
+        siteVersion?.let { version ->
+            val partialHeaders = headers.newBuilder()
+                .set("X-Requested-With", "XMLHttpRequest")
+                .set("X-Inertia", "true")
+                .set("X-Inertia-Version", version)
+                .set("X-Inertia-Partial-Component", component)
+                .set("X-Inertia-Partial-Data", prop)
+                .build()
+            client.get(url, partialHeaders, ensureSuccess = false).use { response ->
+                if (response.isSuccessful && response.header("X-Inertia") != null) return response.parseAs<PageDto>().props
+            }
+        }
+        val page = client.get(url).toPage()
+        siteVersion = page.version
+        return page.props
+    }
 
-    private fun PageDto.toAnimesPage(): AnimesPage {
-        props.comics?.let { return AnimesPage(it.data.map { item -> item.toSAnime() }, it.currentPage < it.lastPage) }
-        return AnimesPage(props.items.map { it.toSAnime() }, false)
+    private fun PropsDto.toAnimesPage(): AnimesPage {
+        comics?.let { return AnimesPage(it.data.map { item -> item.toSAnime() }, it.currentPage < it.lastPage) }
+        return AnimesPage(items.map { it.toSAnime() }, false)
     }
 
     private fun Response.toPage(): PageDto {
@@ -337,6 +368,7 @@ abstract class Aniweek :
 
     @Serializable
     private class PageDto(
+        val version: String? = null,
         val props: PropsDto,
     )
 
@@ -400,6 +432,10 @@ abstract class Aniweek :
     )
 
     companion object {
+        private const val HOME_COMPONENT = "contents/Home"
+        private const val AIRING_COMPONENT = "contents/AniweekBoard"
+        private const val DETAILS_COMPONENT = "contents/List"
+
         // Keeps the app from guessing a number from the name, unlike -1
         private const val NO_NUMBER = -2f
         private val EPISODE_HWA_REGEX = Regex("""(\d+(?:\.\d+)?)\s*화""")
