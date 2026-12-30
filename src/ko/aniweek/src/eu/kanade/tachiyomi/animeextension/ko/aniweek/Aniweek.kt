@@ -53,10 +53,14 @@ abstract class Aniweek :
 
     private val fireplayerExtractor by lazy { FireplayerExtractor(client, headers) }
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = socketFactory(ClientHelloSplittingSocketFactory(baseUrl.toHttpUrl().host))
-
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
+    // The address can change in the settings, while the client and its headers are only built once
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
+        .socketFactory(ClientHelloSplittingSocketFactory { baseUrl.toHttpUrl().host })
+        .addInterceptor { chain ->
+            val request = chain.request()
+            if (request.header("Referer") != null) return@addInterceptor chain.proceed(request)
+            chain.proceed(request.newBuilder().header("Referer", "$baseUrl/").build())
+        }
 
     // ============================== Popular ===============================
 

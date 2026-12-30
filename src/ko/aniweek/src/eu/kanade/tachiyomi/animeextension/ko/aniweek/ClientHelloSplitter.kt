@@ -13,10 +13,8 @@ import javax.net.SocketFactory
  * reassemble TLS records, so the ClientHello for [host] is sent as two records that split its name. Splitting it over
  * TCP packets alone doesn't help. Other hosts, and handshakes that already hide the name with ECH, are left as they are.
  */
-internal class ClientHelloSplittingSocketFactory(host: String) : SocketFactory() {
-    private val hostBytes = host.toByteArray(Charsets.US_ASCII)
-
-    override fun createSocket(): Socket = SplittingSocket(hostBytes)
+internal class ClientHelloSplittingSocketFactory(private val host: () -> String) : SocketFactory() {
+    override fun createSocket(): Socket = SplittingSocket(host().toByteArray(Charsets.US_ASCII))
 
     override fun createSocket(host: String, port: Int): Socket = createSocket().apply { connect(InetSocketAddress(host, port)) }
 

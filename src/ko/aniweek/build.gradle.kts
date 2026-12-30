@@ -6,13 +6,15 @@ plugins {
 
 yuzono {
     name = "Aniweek"
-    versionCode = 29
+    versionCode = 30
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "ko"
-        baseUrl = "https://a101.aniweek.com"
+        baseUrl {
+            custom("https://a101.aniweek.com")
+        }
     }
 }
 
