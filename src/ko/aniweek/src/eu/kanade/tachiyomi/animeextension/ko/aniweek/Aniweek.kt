@@ -78,95 +78,52 @@ abstract class Aniweek :
 
     // =============================== Latest ===============================
 
-    // An empty search lists every section by its last update. The airing listing is a single page of its own anime.
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val url = searchPageUrl(page).addQueryParameter("sort", "update-desc").build()
-        return getProps(url, HOME_COMPONENT, "comics").toAnimesPage()
-    }
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = search(page)
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val url = searchUrl(page, query, filters)
-        val props = if (url.pathSegments.first() == "방영중") {
-            getProps(url, AIRING_COMPONENT, "items")
-        } else {
-            getProps(url, HOME_COMPONENT, "comics")
-        }
-        return props.toAnimesPage()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = search(
+        page = page,
+        query = query,
+        section = filters.filterIsInstance<AnimeFilter.Text>().firstOrNull { it.name == LISTING_FILTER }?.state.orEmpty(),
+        genre = filters.firstInstanceOrNull<GenreFilter>()?.selected.orEmpty(),
+        year = filters.firstInstanceOrNull<YearFilter>()?.selected.orEmpty(),
+    )
+
+    // The site's search takes everything at once, and lists every section by its last update when it gets nothing
+    private suspend fun search(
+        page: Int,
+        query: String = "",
+        section: String = "",
+        genre: String = "",
+        year: String = "",
+    ): AnimesPage {
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegment("bbs")
+            .addPathSegment("search.php")
+            .addQueryParameter("stx", query)
+            .addQueryParameter("sort", "update-desc")
+            .addQueryParameter("page", "$page")
+            .apply {
+                if (section.isNotBlank()) addQueryParameter("types[]", section)
+                if (genre.isNotBlank()) addQueryParameter("genres[]", genre)
+                if (year.isNotBlank()) addQueryParameter("years[]", year)
+            }
+            .build()
+        val comics = getProps(url, HOME_COMPONENT, "comics").comics ?: error("Failed to parse aniweek list")
+        return AnimesPage(comics.data.map { it.toSAnime() }, comics.currentPage < comics.lastPage)
     }
-
-    private fun searchUrl(page: Int, query: String, filters: AnimeFilterList): HttpUrl {
-        if (query.isNotBlank()) return searchPageUrl(page, query).build()
-
-        val filterList = if (filters.isEmpty()) getFilterList() else filters
-        val weekday = filterList.firstInstanceOrNull<AiringFilter>()?.selected.orEmpty()
-        val year = filterList.firstInstanceOrNull<YearFilter>()?.selected.orEmpty()
-        val section = filterList.firstInstanceOrNull<SectionFilter>()?.selected.orEmpty()
-        val genre = filterList.firstInstanceOrNull<GenreFilter>()?.selected.orEmpty()
-
-        return when {
-            weekday.isNotBlank() -> listingUrl("방영중", page, weekday = weekday)
-            genre.isNotBlank() -> genreUrl(page, genre, section, year)
-            year.isNotBlank() -> listingUrl(if (section == "극장판") "극장판" else "종영", page, year = year)
-            section.isNotBlank() -> listingUrl(section, page)
-            else -> listingUrl("방영중", page)
-        }
-    }
-
-    // The airing listing ignores genres, the search page takes them for every section
-    private fun genreUrl(page: Int, genre: String, section: String, year: String): HttpUrl = searchPageUrl(page)
-        .addQueryParameter("genres[]", genre)
-        .apply {
-            if (section.isNotBlank()) addQueryParameter("types[]", section)
-            if (year.isNotBlank()) addQueryParameter("years[]", year)
-        }
-        .build()
-
-    private fun searchPageUrl(page: Int, query: String = ""): HttpUrl.Builder = baseUrl.toHttpUrl().newBuilder()
-        .addPathSegment("bbs")
-        .addPathSegment("search.php")
-        .addQueryParameter("stx", query)
-        .addQueryParameter("page", "$page")
-
-    private fun listingUrl(path: String, page: Int = 1, year: String? = null, weekday: String? = null): HttpUrl = baseUrl.toHttpUrl().newBuilder()
-        .addPathSegment(path)
-        .apply {
-            if (page > 1) addQueryParameter("page", "$page")
-            year?.takeIf(String::isNotBlank)?.let { addQueryParameter("year", it) }
-            weekday?.takeIf(String::isNotBlank)?.let { addQueryParameter("weekday", it) }
-        }
-        .build()
 
     // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("텍스트 검색은 필터를 무시합니다"),
         GenreFilter(),
-        SectionFilter(),
         YearFilter(),
-        AnimeFilter.Header("요일을 고르면 다른 필터는 무시합니다"),
-        AiringFilter(),
     )
-
-    private class AiringFilter :
-        UriPartFilter(
-            "방영중 요일",
-            arrayOf(
-                Pair("<선택 안 함>", ""),
-                Pair("일요일", "일요일"),
-                Pair("월요일", "월요일"),
-                Pair("화요일", "화요일"),
-                Pair("수요일", "수요일"),
-                Pair("목요일", "목요일"),
-                Pair("금요일", "금요일"),
-                Pair("토요일", "토요일"),
-            ),
-        )
 
     private class YearFilter :
         UriPartFilter(
-            "연도 (종영/극장판)",
+            "연도",
             arrayOf(Pair("<선택 안 함>", "")) +
                 (Calendar.getInstance().get(Calendar.YEAR) downTo 2010).map { Pair("$it", "$it") }.toTypedArray() +
                 arrayOf(
@@ -176,17 +133,6 @@ abstract class Aniweek :
                     Pair("1980-1989", "1980-1989"),
                     Pair("1979 이전", "0-1979"),
                 ),
-        )
-
-    private class SectionFilter :
-        UriPartFilter(
-            "목록",
-            arrayOf(
-                Pair("<선택 안 함>", ""),
-                Pair("방영중", "방영중"),
-                Pair("종영", "종영"),
-                Pair("극장판", "극장판"),
-            ),
         )
 
     private open class UriPartFilter(displayName: String, private val vals: Array<Pair<String, String>>) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
@@ -325,11 +271,6 @@ abstract class Aniweek :
         return page.props
     }
 
-    private fun PropsDto.toAnimesPage(): AnimesPage {
-        comics?.let { return AnimesPage(it.data.map { item -> item.toSAnime() }, it.currentPage < it.lastPage) }
-        return AnimesPage(items.map { it.toSAnime() }, false)
-    }
-
     private fun Response.toPage(): PageDto {
         val data = useAsJsoup().selectFirst("script[data-page=app]")?.data() ?: error("Failed to parse aniweek page")
         return data.parseAs<PageDto>()
@@ -378,7 +319,6 @@ abstract class Aniweek :
 
     @Serializable
     private class PropsDto(
-        val items: List<ItemDto> = emptyList(),
         val comics: PaginatedDto<ItemDto>? = null,
         val sections: List<SectionDto> = emptyList(),
         val comic: ComicDto? = null,
@@ -436,8 +376,10 @@ abstract class Aniweek :
     )
 
     companion object {
+        // Minamo asks with it for one of the sections named in the manifest
+        private const val LISTING_FILTER = "minamo.listing"
+
         private const val HOME_COMPONENT = "contents/Home"
-        private const val AIRING_COMPONENT = "contents/AniweekBoard"
         private const val DETAILS_COMPONENT = "contents/List"
 
         // Keeps the app from guessing a number from the name, unlike -1

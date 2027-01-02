@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Minamo shows these in place of popular and latest, and asks for one with a filter. See ListingFilter there. -->
+        <meta-data
+            android:name="minamo.listings"
+            android:value="방영중;종영;극장판" />
+    </application>
+</manifest>
