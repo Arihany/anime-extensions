@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Keeps it apart from anime in Minamo. Other apps ignore it. -->
+        <meta-data
+            android:name="minamo.type"
+            android:value="tv" />
+        <!-- Minamo shows these in place of popular and latest, and asks for one with a filter. See ListingFilter there. -->
+        <meta-data
+            android:name="minamo.listings"
+            android:value="영화;드라마;예능시사;해외드라마" />
+    </application>
+</manifest>
